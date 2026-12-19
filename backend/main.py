@@ -7,7 +7,6 @@ from fastapi import Body, FastAPI, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from .news import CATEGORIES, SOURCES, store
-from .x_center import FILTERS, store as x_store
 from .sports import FOOTBALL_COMPETITIONS, store as sports_store
 from .finance import store as finance_store
 from .weather import store as weather_store
@@ -52,6 +51,18 @@ class JarvisResetResponse(BaseModel):
     reset: bool
 
 
+class SportsFavoriteRequest(BaseModel):
+    sport: str = Field(..., min_length=2, max_length=40)
+    provider: str = Field(..., min_length=2, max_length=40)
+    provider_id: str = Field(..., min_length=1, max_length=80)
+    name: str = Field(..., min_length=1, max_length=160)
+    country: Optional[str] = Field(default=None, max_length=100)
+    league: Optional[str] = Field(default=None, max_length=160)
+    season: Optional[str] = Field(default=None, max_length=40)
+    crest_url: Optional[str] = Field(default=None, max_length=500)
+    metadata: dict = Field(default_factory=dict)
+
+
 @app.post("/api/jarvis/chat", response_model=JarvisChatResponse)
 def jarvis_chat(payload: JarvisChatRequest):
     return jarvis_core.chat(payload.message, payload.conversation_id, payload.provider)
@@ -84,31 +95,58 @@ def sources(): return {"items": store.sources()}
 @app.post("/api/news/refresh")
 def refresh(force: bool = False): return store.refresh(force=force)
 
-@app.get("/api/x/status")
-def x_status(): return x_store.status()
-
-@app.get("/api/x/filters")
-def x_filters(): return {"items": [{"key": key, "label": value["label"]} for key, value in FILTERS.items()]}
-
-@app.get("/api/x/posts")
-def x_posts(filter: str = Query(default="for-you"), limit: int = Query(default=20, ge=1, le=100), offset: int = Query(default=0, ge=0)):
-    if filter not in FILTERS: return {"items": [], "filter": filter, "error": "Nieznany filtr X."}
-    return x_store.list_posts(filter_key=filter, limit=limit, offset=offset)
-
-@app.get("/api/x/trends")
-def x_trends(): return x_store.trends()
-
-@app.post("/api/x/refresh")
-def x_refresh(force: bool = False, filter: str = Query(default="for-you")): return x_store.refresh(force=force, filter_key=filter)
-
 @app.get("/api/sports/status")
 def sports_status(): return sports_store.status()
 
 @app.get("/api/sports/overview")
 def sports_overview(): return sports_store.overview()
 
+@app.get("/api/sports/teams/search")
+def sports_team_search(q: str = Query(..., min_length=2, max_length=100), sport: Optional[str] = Query(default=None, max_length=40)):
+    return sports_store.search_teams(q, sport)
+
+@app.get("/api/sports/teams/{provider_id}")
+def sports_team(provider_id: str): return sports_store.team(provider_id)
+
+@app.get("/api/sports/teams/{provider_id}/profile")
+def sports_team_profile(provider_id: str): return sports_store.team_profile(provider_id)
+
+@app.get("/api/sports/favorites")
+def sports_favorites(sport: Optional[str] = Query(default=None, max_length=40)): return {"items": sports_store.favorites(sport)}
+
+@app.post("/api/sports/favorites")
+def sports_add_favorite(payload: SportsFavoriteRequest): return sports_store.add_favorite(payload.model_dump())
+
+@app.delete("/api/sports/favorites/{favorite_id}")
+def sports_remove_favorite(favorite_id: int): return sports_store.remove_favorite(favorite_id)
+
 @app.get("/api/sports/football/matches")
-def football_matches(competition: Optional[str] = Query(default=None), limit: int = Query(default=30, ge=1, le=100)): return sports_store.matches(competition=competition, limit=limit)
+def football_matches(view: str = Query(default="all"), team_id: Optional[str] = Query(default=None), competition: Optional[str] = Query(default=None), limit: int = Query(default=30, ge=1, le=100)):
+    if view != "stored":
+        result = sports_store.matchday(view=view, team_id=team_id, competition=competition)
+        result["items"] = result.get("items", [])[:limit]
+        return result
+    return sports_store.matches(competition=competition, limit=limit)
+
+@app.get("/api/sports/football/matches/{event_id}")
+def football_match_detail(event_id: str): return sports_store.match_detail(event_id)
+
+@app.get("/api/sports/football/competitions")
+def football_competitions(): return sports_store.competitions()
+
+@app.get("/api/sports/football/competitions/{competition_id}")
+def football_competition(competition_id: str): return sports_store.competition(competition_id)
+
+@app.get("/api/sports/football/competitions/{competition_id}/table")
+def football_competition_table(competition_id: str, season: Optional[str] = Query(default=None)): return sports_store.competition_table(competition_id, season)
+
+@app.get("/api/sports/football/competitions/{competition_id}/matches")
+def football_competition_matches(competition_id: str, season: Optional[str] = Query(default=None), matchday: Optional[int] = Query(default=None, ge=1), status: Optional[str] = Query(default=None)): return sports_store.competition_matches(competition_id, season, matchday, status)
+
+@app.get("/api/sports/football/competitions/{competition_id}/seasons")
+def football_competition_seasons(competition_id: str):
+    result = sports_store.competition(competition_id)
+    return {"status": result.get("status"), "items": (result.get("item") or {}).get("seasons", []), "message": result.get("message")}
 
 @app.get("/api/sports/football/standings")
 def football_standings(competition: str = Query(default="PL")):
@@ -116,7 +154,7 @@ def football_standings(competition: str = Query(default="PL")):
     return sports_store.standings(competition)
 
 @app.get("/api/sports/football/teams")
-def football_teams(): return {"items": [{"name": "Wisła Kraków", "favorite": True}, {"name": "AC Milan", "favorite": True}], "provider": "football-data.org"}
+def football_teams(): return {"items": sports_store.favorites("football"), "provider": "TheSportsDB"}
 
 @app.get("/api/sports/mma/events")
 def mma_events(): return {"items": [], "status": "provider_required", "message": sports_store.status()["mma"]["message"]}

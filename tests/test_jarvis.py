@@ -1,4 +1,7 @@
 import unittest
+import io
+import json
+import urllib.error
 from unittest.mock import patch
 
 from backend.jarvis.core import JarvisCore
@@ -63,7 +66,15 @@ class JarvisPhaseOneTests(unittest.TestCase):
         with patch.object(provider, "_request", return_value={"models": [{"name": "llama3:8b"}]}):
             status = provider.available()
         self.assertFalse(status["available"])
+        self.assertEqual(status["model"], "")
+
+    def test_ollama_uses_qwen_eight_b_as_fallback(self):
+        provider = OllamaProvider()
+        with patch.object(provider, "_request", return_value={"models": [{"name": "qwen3:8b"}]}):
+            status = provider.available()
+        self.assertTrue(status["available"])
         self.assertEqual(status["model"], "qwen3:8b")
+        self.assertEqual(status["configured_model"], "qwen3:1.7b")
 
     def test_ollama_tool_call_round_trip(self):
         core = JarvisCore()
@@ -87,6 +98,47 @@ class JarvisPhaseOneTests(unittest.TestCase):
         payload = request.call_args.args[1]
         self.assertEqual(result["model"], "qwen3:8b")
         self.assertFalse(payload["think"])
+
+    def test_ollama_http_error_preserves_safe_server_detail(self):
+        provider = OllamaProvider()
+        error = urllib.error.HTTPError(
+            provider.base_url + "/api/chat",
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(json.dumps({"error": "invalid option: think"}).encode()),
+        )
+        with patch("backend.jarvis.providers.urllib.request.urlopen", side_effect=error):
+            with self.assertRaises(ProviderError) as raised:
+                provider._request("/api/chat", {"model": "qwen3:8b", "messages": [], "stream": False})
+        self.assertEqual(str(raised.exception), "Ollama zwróciła błąd HTTP 400: invalid option: think")
+
+    def test_stream_payload_contract_contains_only_supported_controls(self):
+        provider = OllamaProvider()
+
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def __iter__(self):
+                yield b'{"model":"qwen3:8b","message":{"content":"OK"},"done":false}\n'
+                yield b'{"model":"qwen3:8b","message":{},"done":true,"eval_count":1,"eval_duration":1000000}\n'
+
+        with patch.object(provider, "available", return_value={"available": True, "model": "qwen3:8b", "models": ["qwen3:8b"]}), patch("backend.jarvis.providers.urllib.request.urlopen", return_value=FakeResponse()) as urlopen:
+            events = list(provider.stream_chat([{"role": "user", "content": "test"}], []))
+        payload = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual(payload["model"], "qwen3:1.7b")
+        self.assertTrue(payload["stream"])
+        self.assertFalse(payload["think"])
+        self.assertEqual(payload["keep_alive"], "24h")
+        self.assertIsInstance(payload["keep_alive"], str)
+        self.assertEqual(payload["options"]["num_predict"], 512)
+        self.assertEqual(events[-1]["type"], "done")
 
     def test_chat_openapi_has_explicit_request_schema(self):
         schema = app.openapi()

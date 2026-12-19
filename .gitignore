@@ -1,6 +1,9 @@
 node_modules
 dist
 .env
+.venv-jarvis-tts
+assets/jarvis/voices
+assets/jarvis/samples
 __pycache__
 .pytest_cache
 backend/pulse.db

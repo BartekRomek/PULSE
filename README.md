@@ -58,15 +58,11 @@ Odnośniki na kafelkach prowadzą do właściwych modułów. Dane nie są zastę
 
 News Center agreguje kanały RSS/Atom z PAP MediaRoom, BBC News i WP Wiadomości. Artykuły są normalizowane, kategoryzowane i zapisywane w lokalnym cache SQLite. Dostępne są kategorie m.in. Polska, Świat, Polityka, Gospodarka, Biznes, Technologia, AI i Nauka.
 
-### X
-
-X Center korzysta z oficjalnego X API v2. Obsługuje kontrolowane filtry tematyczne, cache postów i status dostawcy. Scraping oraz nieoficjalne endpointy nie są używane.
-
-Domyślnie integracja X jest wyłączona, wywołania potencjalnie rozliczane są zablokowane, a filtr Following wymaga osobnego kontekstu użytkownika OAuth 2.0.
-
 ### Sports
 
-Sports Center ma adapter football-data.org dla piłki nożnej, meczów i tabel rozgrywek. MMA/UFC oraz NFL mają stany dostawcy oczekującego — aplikacja nie używa scrapingu ani nieudokumentowanych źródeł.
+Sports Center ma wspólny dashboard trzech dyscyplin: piłki nożnej, MMA/UFC i NFL. Piłka nożna korzysta z adaptera football-data.org dla meczów i tabel po skonfigurowaniu bezpłatnego tokena, a TheSportsDB dostarcza legalne wyszukiwanie drużyn, metadane i herby w lokalnym CRUD ulubionych. Ulubione drużyny są zapisywane w SQLite i nie są już zahardkodowane.
+
+Interfejs rozdziela sekcje Piłka nożna, MMA i NFL, pokazuje status źródła oraz nie udaje aktualnych wydarzeń tam, gdzie nie ma zweryfikowanego darmowego feedu. UFC nie ma obecnie wiarygodnego publicznego API bez scrapingu. NFLverse jest źródłem danych analitycznych/historycznych, ale nie jest używane jako live-score API.
 
 ### Finance
 
@@ -102,7 +98,7 @@ Calendar Center używa read-only iCloud CalDAV. Obsługuje discovery kalendarzy,
 
 ## J.A.R.V.I.S.
 
-J.A.R.V.I.S. jest osobistym asystentem PULSE, a nie osobną aplikacją ani chatbotem oderwanym od środowiska. Qwen 3 8B działa jako lokalny model w tle; tożsamością widoczną dla użytkownika pozostaje JARVIS.
+J.A.R.V.I.S. jest osobistym asystentem PULSE, a nie osobną aplikacją ani chatbotem oderwanym od środowiska. Domyślnym lokalnym profilem szybkościowym jest Qwen3 1.7B, a Qwen3 8B pozostaje modelem awaryjnym; tożsamością widoczną dla użytkownika pozostaje JARVIS.
 
 ### Obecna architektura
 
@@ -128,7 +124,8 @@ Kontrakt rozmowy ma jawny schemat Pydantic. Odpowiedź zawiera status, identyfik
 ### Model i provider
 
 - runtime: lokalne Ollama;
-- model: `qwen3:8b`;
+- model domyślny: `qwen3:1.7b` Q4_K_M;
+- model awaryjny: `qwen3:8b` Q4_K_M;
 - transport: lokalny endpoint Ollama `/api/chat`;
 - generowanie odbywa się w backendzie, nigdy w frontendzie;
 - dla Qwen 3 wysyłane jest `think: false`, a dodatkowo backend usuwa ewentualne znaczniki thinking z końcowej odpowiedzi;
@@ -170,13 +167,13 @@ Nazwy, argumenty, uprawnienia i czas wykonania są sprawdzane przez backend. JAR
 |---|---|
 | Dashboard i nawigacja modułów | Zaimplementowane |
 | News, Finance, Weather, Entertainment | Zaimplementowane z ograniczeniami dostawców |
-| X | Zaimplementowane; domyślnie wyłączone i kosztowo zablokowane |
 | Sports | Football adapter gotowy; MMA/NFL oczekują legalnego dostawcy |
 | Gmail, Calendar, Analytics | Zaimplementowane jako integracje read-only wymagające konfiguracji/autoryzacji |
 | JARVIS tekstowy | Zaimplementowany i testowany |
 | JARVIS tool calling | Zaimplementowane dla narzędzi read-only i testowane |
 | JARVIS streaming Ollama → FastAPI → React | Zaimplementowane; zachowano kompatybilny endpoint JSON |
 | JARVIS STT/TTS | Zaimplementowane przez API przeglądarki; test manualny zależny od urządzenia/przeglądarki |
+| Piper TTS | Zainstalowany lokalnie i oceniony na trzech polskich głosach; głos domyślny nie został jeszcze wybrany |
 | Voice Assistant z obsługą „Jarvis/Hej Jarvis” | Zaimplementowane jako opt-in browser fallback; lokalność zależy od silnika przeglądarki |
 | Pamięć długoterminowa | Planowane; obecnie tylko kontekst sesji w pamięci procesu |
 | Lokalny wake word, VAD i ciągła rozmowa bez browser fallbacku | Planowane |
@@ -247,7 +244,6 @@ Integracje danych pozostają po stronie backendu. JARVIS używa istniejących ad
 - backend waliduje nazwy i argumenty narzędzi oraz ogranicza ich czas wykonania;
 - logika nie przekazuje modelowi sekretów, surowych danych OAuth ani bezpośredniego dostępu do bazy;
 - integracje prywatne używają minimalnych zakresów read-only;
-- X nie wykonuje kosztownych wywołań bez jawnego włączenia;
 - mikrofon jest uruchamiany dopiero po działaniu użytkownika i nie zapisuje nagrań w PULSE;
 - brak danych dostawcy nie jest zastępowany danymi demonstracyjnymi.
 
@@ -258,7 +254,6 @@ Aktualny cel projektu to **0 zł miesięcznie**:
 - JARVIS używa lokalnego Ollama i lokalnego modelu;
 - nie są aktywowane płatne providery AI;
 - moduły zewnętrzne korzystają z darmowych lub bezpłatnych planów tylko wtedy, gdy są skonfigurowane;
-- X pozostaje domyślnie zablokowany kosztowo;
 - ograniczenia i limity bezpłatnych API mogą zmniejszać zakres lub częstotliwość danych.
 
 W przyszłości architektura może obsłużyć opcjonalnych płatnych providerów, ale wymagałoby to osobnej, świadomej decyzji i konfiguracji użytkownika.
@@ -269,7 +264,7 @@ Wymagania:
 
 - macOS/Linux lub środowisko z Pythonem 3;
 - Node.js i npm;
-- lokalne Ollama oraz pobrany model `qwen3:8b`, jeśli ma być używany JARVIS;
+- lokalne Ollama oraz pobrane modele `qwen3:1.7b` i/lub `qwen3:8b`, jeśli ma być używany JARVIS;
 - opcjonalne credentials poszczególnych integracji, przechowywane lokalnie poza repozytorium.
 
 Frontend:
@@ -320,4 +315,4 @@ Roadmapa nie obejmuje automatycznego pobierania modeli, aktywacji płatnych usł
 
 ## Status projektu
 
-PULSE pozostaje projektem w aktywnym rozwoju. Szczegółowy dziennik zmian znajduje się w [PROJECT_STATUS.md](PROJECT_STATUS.md). Konfiguracja integracji jest opisana w dokumentach [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md), [docs/X_API_SETUP.md](docs/X_API_SETUP.md) i [docs/SPORTS_DATA_SOURCES.md](docs/SPORTS_DATA_SOURCES.md).
+PULSE pozostaje projektem w aktywnym rozwoju. Szczegółowy dziennik zmian znajduje się w [PROJECT_STATUS.md](PROJECT_STATUS.md). Konfiguracja integracji jest opisana w dokumentach [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md) i [docs/SPORTS_DATA_SOURCES.md](docs/SPORTS_DATA_SOURCES.md).
