@@ -16,7 +16,8 @@ class JarvisCore:
         "Jesteś JARVIS, osobistym asystentem użytkownika w środowisku PULSE. "
         "Odpowiadasz domyślnie po polsku, spokojnie, profesjonalnie, naturalnie i rzeczowo. "
         "Nie przedstawiaj się jako Qwen i nie opisuj swojej architektury, chyba że użytkownik o to zapyta. "
-        "Korzystaj z narzędzi tylko wtedy, gdy są potrzebne; są one wyłącznie read-only. "
+        "Masz bezpieczny odczyt danych dostępnych w modułach PULSE przez narzędzie pulse.read; nigdy nie ujawniaj sekretów, tokenów OAuth ani surowej bazy. "
+        "Modyfikacje wolno tylko zaproponować przez pulse.modify. Nie twierdź, że zmiana została wykonana: zawsze wymagaj jawnego potwierdzenia użytkownika. "
         "Zwracaj użytkownikowi tylko końcową odpowiedź, bez znaczników thinking, surowego JSON ani technicznych metadanych."
     )
     def __init__(self) -> None:
@@ -29,6 +30,12 @@ class JarvisCore:
 
     def reset(self, conversation_id: str) -> bool:
         return self.conversations.reset(conversation_id)
+
+    def confirm(self, confirmation_id: str, conversation_id: str | None = None) -> dict[str, Any]:
+        try:
+            return {"status": "ok", "result": self.tools.confirm(confirmation_id, conversation_id)}
+        except ToolError as error:
+            return {"status": "error", "message": str(error)}
 
     @staticmethod
     def _final_answer(content: Any) -> str:
@@ -46,6 +53,7 @@ class JarvisCore:
         messages = [{"role": "system", "content": self.SYSTEM_PROMPT}] + history + [{"role": "user", "content": message.strip()}]
         provider = self.providers.get(provider_name)
         tools_used: list[str] = []
+        confirmations: list[str] = []
         try:
             for _ in range(3):
                 result = provider.chat(messages, self.tools.schemas())
@@ -57,16 +65,18 @@ class JarvisCore:
                     if not answer:
                         answer = "Model nie zwrócił odpowiedzi tekstowej."
                     self.conversations.append(identifier, {"role": "user", "content": message.strip()}, {"role": "assistant", "content": answer})
-                    return {"status": "ok", "conversation_id": identifier, "answer": answer, "provider": provider.name, "model": result.get("model"), "tools_used": tools_used}
+                    return {"status": "ok", "conversation_id": identifier, "answer": answer, "provider": provider.name, "model": result.get("model"), "tools_used": tools_used, "confirmations": confirmations}
                 for call in tool_calls:
                     name = call.get("function", {}).get("name", "")
                     raw_args = call.get("function", {}).get("arguments", {})
                     arguments = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
                     try:
-                        tool_result = self.tools.execute(name, arguments if isinstance(arguments, dict) else {})
+                        tool_result = self.tools.execute(name, arguments if isinstance(arguments, dict) else {}, identifier)
                     except (ToolError, PermissionError) as error:
                         tool_result = {"status": "error", "message": str(error)}
                     tools_used.append(name)
+                    if tool_result.get("status") == "confirmation_required" and tool_result.get("confirmation_id"):
+                        confirmations.append(tool_result["confirmation_id"])
                     messages.append({"role": "tool", "content": json.dumps(tool_result, ensure_ascii=False)})
             return {"status": "error", "conversation_id": identifier, "message": "Przekroczono limit wywołań narzędzi."}
         except ProviderError as error:
@@ -82,6 +92,7 @@ class JarvisCore:
         messages = [{"role": "system", "content": self.SYSTEM_PROMPT}] + history + [{"role": "user", "content": message.strip()}]
         provider = self.providers.get(provider_name)
         tools_used: list[str] = []
+        confirmations: list[str] = []
         started = time.perf_counter()
         first_token = None
         yield {"event": "meta", "conversation_id": identifier, "provider": provider.name}
@@ -109,7 +120,7 @@ class JarvisCore:
                     self.conversations.append(identifier, {"role": "user", "content": message.strip()}, {"role": "assistant", "content": answer})
                     elapsed = time.perf_counter() - started
                     tokens_per_second = (eval_count / (eval_duration / 1_000_000)) if eval_duration else 0
-                    yield {"event": "done", "status": "ok", "conversation_id": identifier, "answer": answer, "provider": provider.name, "model": model, "tools_used": tools_used, "metrics": {"time_to_first_token_ms": round(((first_token or time.perf_counter()) - started) * 1000, 1), "total_ms": round(elapsed * 1000, 1), "tokens_per_second": round(tokens_per_second, 2)}}
+                    yield {"event": "done", "status": "ok", "conversation_id": identifier, "answer": answer, "provider": provider.name, "model": model, "tools_used": tools_used, "confirmations": confirmations, "metrics": {"time_to_first_token_ms": round(((first_token or time.perf_counter()) - started) * 1000, 1), "total_ms": round(elapsed * 1000, 1), "tokens_per_second": round(tokens_per_second, 2)}}
                     return
                 assistant["tool_calls"] = tool_calls
                 messages.append(assistant)
@@ -118,10 +129,12 @@ class JarvisCore:
                     raw_args = call.get("function", {}).get("arguments", {})
                     arguments = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
                     try:
-                        tool_result = self.tools.execute(name, arguments if isinstance(arguments, dict) else {})
+                        tool_result = self.tools.execute(name, arguments if isinstance(arguments, dict) else {}, identifier)
                     except (ToolError, PermissionError) as error:
                         tool_result = {"status": "error", "message": str(error)}
                     tools_used.append(name)
+                    if tool_result.get("status") == "confirmation_required" and tool_result.get("confirmation_id"):
+                        confirmations.append(tool_result["confirmation_id"])
                     messages.append({"role": "tool", "content": json.dumps(tool_result, ensure_ascii=False)})
             yield {"event": "error", "conversation_id": identifier, "message": "Przekroczono limit wywołań narzędzi."}
         except ProviderError as error:

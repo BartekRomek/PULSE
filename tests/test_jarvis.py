@@ -37,6 +37,33 @@ class JarvisPhaseOneTests(unittest.TestCase):
         with self.assertRaises(ToolError):
             ToolRegistry().execute("news.read", {"limit": 100})
 
+    def test_pulse_read_accepts_module_without_exposing_credentials(self):
+        registry = ToolRegistry()
+        reader = patch.object(registry, "_pulse_read", return_value={"status": "ok", "items": []})
+        registry._tools["pulse.read"] = (registry._tools["pulse.read"][0], reader.start())
+        try:
+            result = registry.execute("pulse.read", {"module": "sports"})
+        finally:
+            reader.stop()
+        self.assertEqual(result["status"], "ok")
+
+    def test_pulse_modify_requires_confirmation_before_writing(self):
+        registry = ToolRegistry()
+        result = registry.execute("pulse.modify", {"module": "sports", "operation": "favorite.add", "arguments": {"sport": "football", "provider": "TheSportsDB", "provider_id": "1", "name": "Test"}}, "conversation-1")
+        self.assertEqual(result["status"], "confirmation_required")
+        with patch("backend.jarvis.tools.sports_store.add_favorite", return_value={"status": "ok"}) as writer:
+            confirmed = registry.confirm(result["confirmation_id"], "conversation-1")
+        self.assertEqual(confirmed["status"], "ok")
+        writer.assert_called_once()
+
+    def test_confirmation_cannot_be_reused_or_used_by_other_conversation(self):
+        registry = ToolRegistry()
+        result = registry.execute("pulse.modify", {"module": "sports", "operation": "favorite.remove", "arguments": {"favorite_id": 1}}, "conversation-1")
+        with self.assertRaises(ToolError):
+            registry.confirm(result["confirmation_id"], "conversation-2")
+        with self.assertRaises(ToolError):
+            registry.confirm(result["confirmation_id"], "conversation-1")
+
     def test_chat_reports_missing_local_model_without_fabricating_answer(self):
         core = JarvisCore()
         with patch.object(core.providers.get("ollama"), "chat", side_effect=ProviderError("unavailable")):

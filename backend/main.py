@@ -12,13 +12,13 @@ from .finance import store as finance_store
 from .weather import store as weather_store
 from .entertainment import store as entertainment_store
 from .integrations import status as integrations_status, analytics_properties
-from .private_integrations import begin_google_auth, google_callback, oauth_result_page, gmail_messages, gmail_status, analytics_report, calendar_events, calendar_status, discover_calendars, CalendarAuthError, CalendarConnectionError
+from .private_integrations import begin_google_auth, google_callback, oauth_result_page, gmail_messages, gmail_status, analytics_report, calendar_events, calendar_status, discover_calendars, _ics_sources, CalendarAuthError, CalendarConnectionError
 from .jarvis import JarvisCore
 app=FastAPI(title="PULSE API",version="0.1.0")
 jarvis_core = JarvisCore()
 app.add_middleware(CORSMiddleware,allow_origins=["http://localhost:5173"],allow_methods=["*"],allow_headers=["*"])
 @app.get("/api/health")
-def health(): return {"status":"ok","updated_at":datetime.now(timezone.utc).isoformat()}
+def health(): return {"status":"ok","service":"api","storage":"local","updated_at":datetime.now(timezone.utc).isoformat()}
 @app.get("/api/config")
 def config(): return {"app":"PULSE","locale":"pl-PL","storage":"local"}
 
@@ -43,6 +43,10 @@ class JarvisChatResponse(BaseModel):
 
 class JarvisResetRequest(BaseModel):
     conversation_id: str = Field(..., min_length=1, max_length=100)
+
+class JarvisConfirmRequest(BaseModel):
+    confirmation_id: str = Field(..., min_length=10, max_length=100)
+    conversation_id: Optional[str] = Field(default=None, max_length=100)
 
 
 class JarvisResetResponse(BaseModel):
@@ -79,6 +83,10 @@ def jarvis_chat_stream(payload: JarvisChatRequest):
 def jarvis_reset(payload: JarvisResetRequest):
     conversation_id = payload.conversation_id
     return {"status": "ok", "conversation_id": conversation_id, "reset": bool(conversation_id and jarvis_core.reset(conversation_id))}
+
+@app.post("/api/jarvis/confirm")
+def jarvis_confirm(payload: JarvisConfirmRequest):
+    return jarvis_core.confirm(payload.confirmation_id, payload.conversation_id)
 
 @app.get("/api/news")
 def news(category: Optional[str] = Query(default=None), limit: int = Query(default=40, ge=1, le=100), offset: int = Query(default=0, ge=0)):
@@ -240,7 +248,7 @@ def calendar_events_endpoint(start: Optional[str] = Query(default=None), end: Op
     return calendar_events(start=start, end=end, calendar_id=calendar_id)
 @app.get("/api/integrations/calendar/calendars")
 def calendar_calendars_endpoint():
-    try: return {"status":"ok","items":discover_calendars(),"source":"iCloud CalDAV"}
+    try: return {"status":"ok","items":discover_calendars()+[{key:value for key,value in source.items() if key != 'url'} for source in _ics_sources()],"source":"CalDAV/ICS"}
     except (CalendarAuthError, CalendarConnectionError) as error: return {"status":"error","items":[],"message":str(error),"source":"iCloud CalDAV"}
 @app.get("/api/integrations/calendar/status")
 def calendar_status_endpoint(): return calendar_status()

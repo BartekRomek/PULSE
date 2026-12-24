@@ -249,27 +249,63 @@ def _expand_events(events, window_start, window_end):
         return datetime.combine(value,dt_time.min,tzinfo=timezone.utc) if isinstance(value,date) and not isinstance(value,datetime) else value.astimezone(timezone.utc)
     return sorted(output,key=sort_key)
 
+def _ics_sources():
+    """Return configured public/private ICS feeds without exposing their URLs."""
+    raw=os.getenv('PULSE_ICS_CALENDARS','')
+    sources=[]
+    for index,entry in enumerate(raw.split(';')):
+        if '|' not in entry: continue
+        name,url=entry.split('|',1)
+        name=name.strip(); url=url.strip()
+        if not name or not url.lower().startswith(('https://','http://')): continue
+        sources.append({'id':f'ics:{index}','name':name,'url':url,'source':'ICS'})
+    return sources
+
+def _fetch_ics_events(source):
+    request=urllib.request.Request(source['url'],headers={'User-Agent':'PULSE/0.1 calendar reader','Accept':'text/calendar,text/plain;q=0.9'})
+    try:
+        with urllib.request.urlopen(request,timeout=10) as response:
+            payload=response.read().decode('utf-8-sig',errors='replace')
+        return _ical_events(payload,source)
+    except Exception as error:
+        raise CalendarConnectionError(f'Nie udało się pobrać kalendarza ICS: {source["name"]}.') from error
+
 def calendar_events(start=None,end=None,calendar_id=None):
-    if not os.getenv('CALDAV_URL') or not os.getenv('CALDAV_USERNAME') or not os.getenv('CALDAV_APP_PASSWORD'):
-        return {'status':'authorization_required','items':[],'message':'Wymagane CALDAV_URL, CALDAV_USERNAME i hasło aplikacyjne Apple.','source':'iCloud CalDAV'}
     try:
         window_start=_as_datetime(start); window_end=_as_datetime(end,True)
         if window_end<=window_start: return {'status':'error','items':[],'message':'Parametr end musi być późniejszy niż start.'}
         if window_end-window_start>timedelta(days=366): return {'status':'error','items':[],'message':'Zakres kalendarza nie może przekraczać 366 dni.'}
-        calendars=discover_calendars(); selected=[x for x in calendars if not calendar_id or x['id']==calendar_id]
+        caldav_configured=bool(os.getenv('CALDAV_URL') and os.getenv('CALDAV_USERNAME') and os.getenv('CALDAV_APP_PASSWORD'))
+        ics_calendars=_ics_sources()
+        if not caldav_configured and not ics_calendars:
+            return {'status':'authorization_required','items':[],'message':'Skonfiguruj iCloud CalDAV albo co najmniej jeden kalendarz ICS.','source':'CalDAV/ICS'}
+        calendars=discover_calendars() if caldav_configured else []
+        selected=[x for x in calendars+ics_calendars if not calendar_id or x['id']==calendar_id]
         if calendar_id and not selected: return {'status':'error','items':[],'message':'Nieznany kalendarz.'}
-        all_events=[]; start_xml=window_start.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ'); end_xml=window_end.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-        body=f'<?xml version="1.0"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{start_xml}" end="{end_xml}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>'
-        for calendar in selected:
-            root=ET.fromstring(_caldav_request(calendar['id'],'REPORT',body,{'Depth':'1'}))
-            for response in root.iter():
-                if _local(response)!='response': continue
-                data=_response_prop(response,'calendar-data')
-                if data is not None and data.text: all_events.extend(_ical_events(data.text,calendar))
-        return {'status':'ok','items':[{'id':f"{event['uid']}:{event['start'].isoformat()}",'uid':event['uid'],'title':event['title'],'location':event['location'],'start':event['start'].isoformat() if isinstance(event['start'],datetime) else event['start'].isoformat(),'end':event['end'].isoformat() if isinstance(event['end'],datetime) else event['end'].isoformat(),'all_day':event['all_day'],'calendar_id':event['calendar_id'],'calendar_name':event['calendar_name']} for event in _expand_events(all_events,window_start,window_end)],'start':window_start.isoformat(),'end':window_end.isoformat(),'source':'iCloud CalDAV'}
+        all_events=[]; errors=[]
+        caldav_selected=[calendar for calendar in selected if calendar.get('source')!='ICS']
+        if caldav_selected:
+            start_xml=window_start.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ'); end_xml=window_end.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+            body=f'<?xml version="1.0"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{start_xml}" end="{end_xml}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>'
+            for calendar in caldav_selected:
+                try:
+                    root=ET.fromstring(_caldav_request(calendar['id'],'REPORT',body,{'Depth':'1'}))
+                    for response in root.iter():
+                        if _local(response)!='response': continue
+                        data=_response_prop(response,'calendar-data')
+                        if data is not None and data.text: all_events.extend(_ical_events(data.text,calendar))
+                except (CalendarAuthError,CalendarConnectionError): errors.append(calendar['name'])
+        for calendar in [item for item in selected if item.get('source')=='ICS']:
+            try: all_events.extend(_fetch_ics_events(calendar))
+            except CalendarConnectionError: errors.append(calendar['name'])
+        status='partial' if errors else 'ok'
+        result={'status':status,'items':[{'id':f"{event['uid']}:{event['start'].isoformat()}",'uid':event['uid'],'title':event['title'],'location':event['location'],'start':event['start'].isoformat() if isinstance(event['start'],datetime) else event['start'].isoformat(),'end':event['end'].isoformat() if isinstance(event['end'],datetime) else event['end'].isoformat(),'all_day':event['all_day'],'calendar_id':event['calendar_id'],'calendar_name':event['calendar_name']} for event in _expand_events(all_events,window_start,window_end)],'start':window_start.isoformat(),'end':window_end.isoformat(),'source':'CalDAV/ICS'}
+        if errors: result['message']=f'Nie udało się odświeżyć {len(errors)} źródeł kalendarza.'
+        return result
     except (CalendarAuthError,CalendarConnectionError) as error: return {'status':'error','items':[],'message':str(error),'source':'iCloud CalDAV'}
     except (ValueError,TypeError) as error: return {'status':'error','items':[],'message':f'Nieprawidłowy zakres dat: {error}.'}
 
 def calendar_status():
     configured=bool(os.getenv('CALDAV_URL') and os.getenv('CALDAV_USERNAME') and os.getenv('CALDAV_APP_PASSWORD'))
-    return {'enabled':bool(os.getenv('CALDAV_URL') and os.getenv('CALDAV_USERNAME')),'authorized':configured,'read_only':True,'message':'CalDAV oczekuje na dane logowania.' if not configured else 'iCloud CalDAV skonfigurowany; dostęp zostanie sprawdzony przy pobieraniu.','source':'iCloud CalDAV'}
+    ics_count=len(_ics_sources())
+    return {'enabled':bool(os.getenv('CALDAV_URL') and os.getenv('CALDAV_USERNAME')) or ics_count>0,'authorized':configured or ics_count>0,'read_only':True,'ics_count':ics_count,'message':'Brak skonfigurowanego źródła kalendarza.' if not configured and not ics_count else f'Aktywne źródła: {ics_count} ICS'+(' oraz iCloud CalDAV.' if configured else '.'),'source':'CalDAV/ICS'}

@@ -111,6 +111,15 @@ class BackendSmokeTests(unittest.TestCase):
         self.assertEqual(result['status'], 'authorization_required')
         self.assertNotIn('CALDAV_APP_PASSWORD', result.get('message',''))
 
+    def test_calendar_events_accepts_configured_ics_sources_read_only(self):
+        source={'id':'ics:0','name':'Test ICS','url':'https://calendar.test/feed.ics','source':'ICS'}
+        event={'uid':'ics-1','title':'Mecz','location':None,'start':datetime(2026,12,17,18,0,tzinfo=timezone.utc),'end':datetime(2026,12,17,20,0,tzinfo=timezone.utc),'all_day':False,'calendar_id':source['id'],'calendar_name':source['name'],'rrule':None,'exdates':[],'recurrence_id':None}
+        with patch.dict(os.environ, {'CALDAV_URL':'', 'CALDAV_USERNAME':'', 'CALDAV_APP_PASSWORD':'', 'PULSE_ICS_CALENDARS':'Test ICS|https://calendar.test/feed.ics'}), patch.object(private_integrations, '_fetch_ics_events', return_value=[event]):
+            result=private_integrations.calendar_events('2026-12-17T00:00:00+00:00','2026-12-18T00:00:00+00:00')
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['items'][0]['calendar_name'], 'Test ICS')
+        self.assertNotIn('url', result['items'][0])
+
 
 if __name__ == '__main__':
     unittest.main()

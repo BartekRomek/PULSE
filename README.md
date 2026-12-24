@@ -115,8 +115,10 @@ FastAPI udostępnia:
 
 ```text
 POST /api/jarvis/chat
+POST /api/jarvis/chat/stream
 GET  /api/jarvis/status
 POST /api/jarvis/reset
+POST /api/jarvis/confirm
 ```
 
 Kontrakt rozmowy ma jawny schemat Pydantic. Odpowiedź zawiera status, identyfikator sesji, końcową odpowiedź tekstową, model/provider oraz listę użytych narzędzi.
@@ -158,8 +160,11 @@ JARVIS może wywoływać wyłącznie narzędzia odczytowe, o ile model uzna je z
 | `news.read` | istniejący News Center i lokalny cache |
 | `finance.read` | istniejący Finance Center |
 | `analytics.read` | istniejący read-only GA4 |
+| `pulse.read` | kontrolowany odczyt stanu modułów PULSE przez istniejące serwisy |
+| `pulse.modify` | przygotowanie zmiany wymagające osobnego potwierdzenia użytkownika |
 
 Nazwy, argumenty, uprawnienia i czas wykonania są sprawdzane przez backend. JARVIS nie otrzymuje sekretów, surowych danych OAuth ani bezpośredniego dostępu do SQLite. Operacje zapisu i wysyłania pozostają poza zakresem obecnej fazy.
+`pulse.modify` nie wykonuje zmiany w tej samej wiadomości: backend tworzy jednorazowe potwierdzenie, a dopiero osobne potwierdzenie użytkownika może wykonać obecnie obsługiwaną zmianę ulubionej drużyny sportowej.
 
 ## Stan funkcji
 
@@ -205,7 +210,7 @@ React + Vite
     ▼
 FastAPI
     ├── istniejące endpointy modułów
-    └── /api/jarvis/chat
+    └── /api/jarvis/chat (+ /stream, /confirm)
           │
           ├── JarvisCore
           ├── ConversationManager
@@ -225,7 +230,7 @@ Integracje danych pozostają po stronie backendu. JARVIS używa istniejących ad
 | Frontend | React, TypeScript, Vite, lucide-react |
 | Backend | Python, FastAPI, Uvicorn |
 | Dane lokalne | SQLite cache |
-| AI | Ollama, Qwen 3 8B |
+| AI | Ollama, Qwen 3 1.7B + awaryjny Qwen 3 8B |
 | STT | Browser Web Speech API, `webkitSpeechRecognition` fallback |
 | TTS | Browser SpeechSynthesis API |
 | News | RSS/Atom: PAP, BBC, WP |
@@ -240,7 +245,7 @@ Integracje danych pozostają po stronie backendu. JARVIS używa istniejących ad
 - tekst rozmów nie jest zapisywany jako pamięć długoterminowa;
 - sesje rozmów są tymczasowe i przechowywane w pamięci procesu backendu;
 - tokeny i sekrety pozostają poza README oraz kodem frontendowym;
-- narzędzia JARVIS są read-only i mają osobną politykę uprawnień;
+- narzędzia JARVIS domyślnie są read-only, a każda obsługiwana modyfikacja ma osobną politykę uprawnień i bramkę potwierdzenia;
 - backend waliduje nazwy i argumenty narzędzi oraz ogranicza ich czas wykonania;
 - logika nie przekazuje modelowi sekretów, surowych danych OAuth ani bezpośredniego dostępu do bazy;
 - integracje prywatne używają minimalnych zakresów read-only;
@@ -266,6 +271,33 @@ Wymagania:
 - Node.js i npm;
 - lokalne Ollama oraz pobrane modele `qwen3:1.7b` i/lub `qwen3:8b`, jeśli ma być używany JARVIS;
 - opcjonalne credentials poszczególnych integracji, przechowywane lokalnie poza repozytorium.
+
+### Jeden start dla całego środowiska
+
+```bash
+./start.sh
+```
+
+Launcher uruchamia Ollama (jeśli nie działa), FastAPI na `http://127.0.0.1:8000` z `--reload` oraz Vite na `http://127.0.0.1:5173` z HMR. Pierwsze uruchomienie tworzy lokalne `.venv`, instaluje brakujące zależności i — tylko gdy plik nie istnieje — kopiuje `.env.example` do `.env`. Nie usuwa bazy SQLite, konfiguracji ani danych. Jeśli Ollama nie jest zainstalowana, pozostałe moduły nadal wystartują, ale JARVIS pokaże kontrolowany komunikat niedostępności modelu.
+
+```bash
+./stop.sh
+```
+
+Status i logi:
+
+```bash
+curl http://127.0.0.1:8000/api/health
+tail -f .pulse-dev/logs/backend.log
+tail -f .pulse-dev/logs/frontend.log
+tail -f .pulse-dev/logs/ollama.log
+```
+
+PID-y i logi procesu są przechowywane w ignorowanym katalogu `.pulse-dev/`. Porty można zmienić bez modyfikowania kodu, np. `PULSE_BACKEND_PORT=8001 PULSE_FRONTEND_PORT=5174 ./start.sh`.
+
+Po ponownym uruchomieniu komputera wystarczy ponownie wykonać `./start.sh`; konfiguracja `.env` i lokalna baza pozostają na miejscu.
+
+### Uruchomienie ręczne
 
 Frontend:
 

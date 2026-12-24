@@ -7,3 +7,5 @@ assets/jarvis/samples
 __pycache__
 .pytest_cache
 backend/pulse.db
+.venv
+.pulse-dev
